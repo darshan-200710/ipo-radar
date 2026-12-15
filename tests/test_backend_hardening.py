@@ -6,8 +6,9 @@ Every check runs offline using temporary directories, fake clocks/sleeps and htt
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import threading
 import time
@@ -386,6 +387,76 @@ def test_model_status_handles_missing_and_incompatible_bundles(tmp_path, monkeyp
     assert st_real_2.status == "incompatible"
     assert "retired GMP" in (st_real_1.reason or "")
     assert load_calls["n"] == 1
+
+
+def test_missing_model_bundle_skips_heavy_model_import(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "MODELS", tmp_path / "models-without-bundle")
+
+    def forbidden(name):
+        raise AssertionError(f"unexpected model import without a bundle: {name}")
+
+    monkeypatch.setattr(backend.importlib, "import_module", forbidden)
+    with pytest.raises(backend.ModelUnavailable, match="model not trained"):
+        backend.predictor()
+
+
+def test_cache_only_detail_reads_stale_cache_without_fetch_or_store_mutation(tmp_path, monkeypatch):
+    cache_dir = tmp_path / "live-cache"
+    state_db = tmp_path / "state.sqlite"
+    monkeypatch.setattr(config, "LIVE_CACHE", cache_dir)
+    monkeypatch.setattr(config, "STATE_DB", state_db)
+    issue = tonbo()
+    merge._write_cache([issue], fetched_at=NOW - timedelta(minutes=20))
+    cache_file = cache_dir / "merged.json"
+    stale_mtime = time.time() - 20 * 60
+    os.utime(cache_file, (stale_mtime, stale_mtime))
+    before = cache_file.read_bytes()
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("cache-only detail must not call providers")
+
+    monkeypatch.setattr(nse, "fetch", forbidden)
+    monkeypatch.setattr(chittorgarh, "fetch", forbidden)
+    result = backend.load_live(refresh=False, cache_only=True)
+    assert result.ipos and result.cache.stale is True
+    assert result.cache.mode == "stale_fallback"
+    assert "provider refresh was not attempted" in (result.cache.stale_reason or "")
+    assert cache_file.read_bytes() == before
+    assert not state_db.exists()
+
+
+def test_cache_only_detail_missing_cache_does_not_initialize_or_fetch(tmp_path, monkeypatch):
+    cache_dir = tmp_path / "absent-cache"
+    monkeypatch.setattr(config, "LIVE_CACHE", cache_dir)
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("cache-only detail must not call providers")
+
+    monkeypatch.setattr(nse, "fetch", forbidden)
+    monkeypatch.setattr(chittorgarh, "fetch", forbidden)
+    result = backend.load_live(refresh=False, cache_only=True)
+    assert result.ipos == []
+    assert result.error and "no local live cache" in result.error
+    assert not cache_dir.exists()
+
+
+def test_show_cache_only_flag_keeps_json_contract_and_does_not_fetch(tmp_path, monkeypatch):
+    cache_dir = tmp_path / "gui-cache-only"
+    monkeypatch.setattr(config, "LIVE_CACHE", cache_dir)
+    merge._write_cache([tonbo()], fetched_at=NOW - timedelta(minutes=20))
+    stale_mtime = time.time() - 20 * 60
+    os.utime(cache_dir / "merged.json", (stale_mtime, stale_mtime))
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("show --cache-only must not call providers")
+
+    monkeypatch.setattr(nse, "fetch", forbidden)
+    monkeypatch.setattr(chittorgarh, "fetch", forbidden)
+    monkeypatch.setattr(backend, "predictor", lambda: (_ for _ in ()).throw(backend.ModelUnavailable(backend.NOT_TRAINED)))
+    result = CliRunner().invoke(app, ["show", "tonbo", "--json", "--cache-only"], catch_exceptions=False)
+    payload = json.loads(result.output)
+    assert payload["symbol"] == "TONBO"
+    assert any("stale cache fallback" in warning for warning in payload["warnings"])
 
 
 def test_diagnostics_redact_tokens_and_home_paths(tmp_path, monkeypatch):

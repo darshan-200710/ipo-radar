@@ -1,0 +1,9 @@
+                       SYNTHETIC UNIT LIMITED
+              Restated Statement of Profit and Loss
+                                              (₹ in Lakhs)
+                                   (All amounts are in INR millions)
+
+ Particulars                      31 March 2025        31 March 2024
+ Revenue from operations                 1,234.56             1,000.00
+ Tax expense                               100.00                90.00
+ Profit for the year                       234.56               210.00

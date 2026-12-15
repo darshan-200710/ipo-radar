@@ -15,13 +15,9 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
-
-import pandas as pd
+from typing import TYPE_CHECKING, Any
 
 from ipo_radar import config
-from ipo_radar.alerts import daemon, notify
-from ipo_radar.alerts.notify import Alert, Notifier
 from ipo_radar.cli.analysis import SourceStatus
 from ipo_radar.cli.model_rules import unused_stages
 from ipo_radar.errors import SourceError
@@ -33,8 +29,13 @@ from ipo_radar.schema import AliasQuarantine, CacheStatus, LiveIPO, ModelStatus,
 LIVE_MAX_AGE_S = 300   # `ipo live` and `ipo show` reuse the merged cache up to this age, then fetch again
 NOT_TRAINED = "model not trained yet: run `ipo train`"
 SOURCES = ("nse", "chittorgarh")
-TIMER_NAME = f"{daemon.SERVICE_NAME}.timer"
+TIMER_NAME = "ipo-radar-alerts.timer"
 _UNAVAILABLE = re.compile(r"^(nse|chittorgarh) unavailable: (.*)$")
+
+if TYPE_CHECKING:
+    import pandas as pd
+    from ipo_radar.alerts import daemon, notify
+    from ipo_radar.alerts.notify import Alert, Notifier
 
 
 class ModelUnavailable(Exception):
@@ -93,10 +94,13 @@ def health_from(ipos: list[LiveIPO], metrics: dict[str, dict[str, Any]] | None =
     return out
 
 
-def load_live(refresh: bool) -> LiveResult:
+def load_live(refresh: bool, *, cache_only: bool = False) -> LiveResult:
     """refresh=True goes to the network. refresh=False reuses the merged cache while it is fresh, with stale fallback."""
     try:
-        state = merge.fetch_state(use_cache=not refresh, ttl_seconds=LIVE_MAX_AGE_S, allow_stale_fallback=True)
+        if cache_only:
+            state = merge.read_cached_state(ttl_seconds=LIVE_MAX_AGE_S)
+        else:
+            state = merge.fetch_state(use_cache=not refresh, ttl_seconds=LIVE_MAX_AGE_S, allow_stale_fallback=True)
     except SourceError as exc:
         err = redact_diagnostic(str(exc))
         return LiveResult(
@@ -120,6 +124,11 @@ _HISTORY_CACHE: dict[tuple[str, int, int], pd.DataFrame] = {}
 def predictor() -> Predictor:
     """The model's predict function, or ModelUnavailable. The model package is written separately, so its
     absence is normal and reported as 'not trained yet'; any other import or load error is reported as such."""
+    bundle_file = Path(config.MODELS) / "bundle.joblib"
+    # Do not import NumPy/sklearn/LightGBM for the normal no-model case. This is
+    # a strict existence guard, not an eligibility change or model fallback.
+    if not bundle_file.is_file():
+        raise ModelUnavailable(NOT_TRAINED)
     try:  # import_module, not `from ... import`: the latter reports a missing submodule with the parent's name
         model_predict = importlib.import_module("ipo_radar.model.predict")
     except ImportError as exc:
@@ -127,7 +136,6 @@ def predictor() -> Predictor:
         message = NOT_TRAINED if missing else f"model failed to load: {type(exc).__name__}"
         raise ModelUnavailable(message) from exc
 
-    bundle_file = Path(config.MODELS) / "bundle.joblib"
     cache_key: tuple[str, int, int, int] | None = None
     if bundle_file.exists():
         try:
@@ -240,6 +248,7 @@ def history_mtime() -> float | None:
 
 
 def load_history() -> pd.DataFrame:
+    import pandas as pd
     path = config.IPOS_PARQUET
     if not path.exists():
         raise HistoryMissing(str(path))
@@ -262,6 +271,7 @@ def load_training_history() -> pd.DataFrame:
     """Load and validate the configured training dataset; respects test monkeypatches of `load_history`."""
     if load_history is not _DEFAULT_LOAD_HISTORY:
         return load_history()
+    import pandas as pd
     path = config.IPOS_PARQUET
     if not path.exists():
         raise HistoryMissing(str(path))
@@ -271,22 +281,26 @@ def load_training_history() -> pd.DataFrame:
 
 
 def notifiers() -> list[Notifier]:
+    from ipo_radar.alerts import notify
     return notify.build_notifiers()
 
 
 def alert_cycle(ipos: list[LiveIPO], predict_fn: Callable[[LiveIPO], Prediction | None],
                 channels: list[Notifier]) -> daemon.RunResult:
     """One alert cycle over data already fetched: evaluate, send, record. Same rules as `ipo alerts run-once`."""
+    from ipo_radar.alerts import daemon
     return daemon.run_once(lambda: ipos, predict_fn, notifiers=channels)  # type: ignore[arg-type]
 
 
 def send_test(channels: list[Notifier], alert: Alert) -> list[notify.DispatchResult]:
+    from ipo_radar.alerts import notify
     return notify.dispatch([alert], channels)
 
 
 def save_alerts(*, topic: str | None, ntfy_server: str | None, telegram_bot_token: str | None,
                 telegram_chat_id: str | int | None) -> str | None:
     """Write the alert settings to the user config (mode 600). Returns the ntfy topic in effect."""
+    from ipo_radar.alerts import notify
     return notify.save_alert_config(topic, ntfy_server=ntfy_server, telegram_bot_token=telegram_bot_token,
                                     telegram_chat_id=telegram_chat_id)
 

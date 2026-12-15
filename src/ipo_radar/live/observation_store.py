@@ -10,6 +10,7 @@ import json
 import math
 import os
 import sqlite3
+import shutil
 import uuid
 from contextlib import closing
 from datetime import date, datetime, timezone
@@ -156,6 +157,162 @@ def coverage(*, db_path: Path | None = None, provider: str | None = None,
         return []
     with closing(conn):
         return _date_filter(_records(conn, COVERAGE_TABLE, provider=provider, as_of=as_of), start_date, end_date)
+
+
+def coverage_diagnostics(*, db_path: Path | None = None, provider: str | None = None) -> dict[str, Any]:
+    """Read-only diagnostic matrix; detailed identifiers belong in private local output."""
+    # One read-only connection and transaction ensure both ledgers share a single
+    # SQLite snapshot even when the collector commits between our queries.
+    conn = _open_ro(Path(db_path or default_db_path()))
+    if conn is None:
+        cycles, rows = [], []
+    else:
+        with closing(conn):
+            # _open_ro establishes BEGIN and pins the WAL/immutable snapshot.
+            cycles = _records(conn, COVERAGE_TABLE, provider=provider)
+            rows = _records(conn, TABLE, provider=provider)
+    categories = ("sub_qib", "sub_nii", "sub_snii", "sub_bnii", "sub_retail",
+                  "sub_employee", "sub_shareholder", "sub_total")
+    # A session may contain several polls. Bind accepted observations to their fetch,
+    # not merely to the session date, or an earlier reading masks a later omission.
+    by_key = {(r["provider"], r["ipo_id"], r["category"], r.get("fetch_id")): r for r in rows}
+    cells = []
+    for cycle in cycles:
+        details = cycle.get("coverage_details", {})
+        provider_name = cycle.get("provider", "unknown")
+        missing = {(str(x.get("ipo_id")), x.get("category")): x
+                   for x in details.get("missing_categories", [])}
+        fetch_id = cycle.get("fetch_id")
+        issues = sorted({str(x.get("ipo_id")) for x in details.get("missing_categories", [])} |
+                        {str(r["ipo_id"]) for r in rows if r["provider"] == provider_name
+                         and r.get("fetch_id") == fetch_id})
+        for ipo in issues:
+            for category in categories:
+                key = (provider_name, ipo, category, fetch_id)
+                rec = by_key.get(key)
+                miss = missing.get((ipo, category))
+                if rec:
+                    state = "observed"
+                elif cycle.get("provider_failed") or cycle.get("provider_state") in {"UNAVAILABLE", "ERROR"}:
+                    state = "unavailable"
+                elif miss and miss.get("missing_reason") == "inapplicable":
+                    state = "inapplicable"
+                elif category == "sub_shareholder":
+                    state = "not_reported_or_unknown_applicability"
+                elif miss and miss.get("missing_reason") == "missing_value":
+                    state = "missing_value"
+                elif miss and miss.get("missing_reason") == "missing_source_timestamp":
+                    state = "missing_source_timestamp"
+                elif miss and miss.get("missing_reason", "").startswith(("invalid", "future", "stale", "unsupported", "source_mismatch")):
+                    state = "parser_or_validation_failure"
+                else:
+                    state = "not_in_cycle_ledger"
+                cells.append({"provider": provider_name, "ipo_id": ipo, "category": category,
+                              "fetch_id": fetch_id, "observed_at_utc": cycle.get("observed_at_utc"),
+                              "session_date_ist": cycle.get("session_date_ist"), "state": state})
+    counts: dict[str, int] = {}
+    for cell in cells:
+        counts[cell["state"]] = counts.get(cell["state"], 0) + 1
+    session_groups: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
+    for cell in cells:
+        key = (cell["provider"], cell["ipo_id"], cell["category"], cell["session_date_ist"])
+        session_groups.setdefault(key, []).append(cell)
+    session_aggregates = []
+    for (prov, ipo, category, session), group in sorted(session_groups.items()):
+        confirmed_missing = sum(c["state"] in {
+            "missing_value", "missing_source_timestamp", "parser_or_validation_failure",
+            "unavailable", "inapplicable"}
+            for c in group)
+        unknown_unlinked = sum(c["state"] == "not_in_cycle_ledger" for c in group)
+        session_aggregates.append({"provider": prov, "ipo_id": ipo, "category": category,
+            "session_date_ist": session, "cycle_count": len(group),
+            "observed_cycles": sum(c["state"] == "observed" for c in group),
+            "confirmed_missing_cycles": confirmed_missing,
+            "unknown_or_unlinked_cycles": unknown_unlinked})
+    return {"read_only": True, "network_calls": 0, "cycles": len(cycles),
+            "cells": cells, "state_counts": counts, "session_aggregates": session_aggregates,
+            "categories": list(categories)}
+
+
+def operational_health_report(*, db_path: Path | None = None, expected_interval_seconds: int = 300) -> dict[str, Any]:
+    """Read-only aggregate collector/storage report; gaps are not called outages."""
+    if expected_interval_seconds <= 0:
+        raise ValueError("expected interval must be positive")
+    path = Path(db_path or default_db_path())
+    cycles = coverage(db_path=path)
+    by_provider: dict[str, list[dict[str, Any]]] = {}
+    for cycle in cycles:
+        by_provider.setdefault(str(cycle.get("provider") or "unknown"), []).append(cycle)
+    providers = {}
+    def parse_time(value: Any) -> datetime | None:
+        if not isinstance(value, str) or not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
+        except ValueError:
+            return None
+
+    for provider, items in sorted(by_provider.items()):
+        items.sort(key=lambda item: str(item.get("observed_at_utc") or ""))
+        intervals = []
+        potential_missed = 0
+        long_same_session = 0
+        for before, after in zip(items, items[1:]):
+            a, b = parse_time(before.get("observed_at_utc")), parse_time(after.get("observed_at_utc"))
+            if a is None or b is None or b < a:
+                continue
+            seconds = (b - a).total_seconds()
+            same_session = before.get("session_date_ist") == after.get("session_date_ist")
+            if same_session:
+                intervals.append(seconds)
+                if seconds > expected_interval_seconds * 1.5:
+                    long_same_session += 1
+                    potential_missed += max(0, int(seconds // expected_interval_seconds) - 1)
+        latest = items[-1]
+        details = latest.get("coverage_details") or {}
+        missing = details.get("missing_categories") or []
+        accepted = int(details.get("accepted_rows", latest.get("accepted_rows", 0)) or 0)
+        expected_cells = accepted + len(missing)
+        providers[provider] = {
+            "cycle_count": len(items),
+            "provider_failures": sum(bool(x.get("provider_failed")) for x in items),
+            "incomplete_cycles": sum(str(x.get("provider_state", "")).upper() == "INCOMPLETE" for x in items),
+            "last_cycle_at_utc": latest.get("observed_at_utc"),
+            "last_cycle_state": latest.get("provider_state", "UNKNOWN"),
+            "latest_cycle_expected_cells": expected_cells,
+            "latest_cycle_observed_cells": accepted,
+            "latest_cycle_completeness": accepted / expected_cells if expected_cells else None,
+            "same_session_intervals": len(intervals),
+            "long_same_session_gaps_over_1_5x_expected": long_same_session,
+            "potential_missed_poll_intervals": potential_missed,
+            "gap_note": "potential intervals inferred from observed same-session timestamps; not a confirmed outage or per-IPO miss",
+        }
+    try:
+        database_bytes = sum(Path(f"{path}{suffix}").stat().st_size for suffix in ("", "-wal", "-shm")
+                             if Path(f"{path}{suffix}").is_file())
+        free_bytes = shutil.disk_usage(path.parent if path.parent.exists() else Path.home()).free
+    except OSError:
+        database_bytes, free_bytes = None, None
+    from ipo_radar.model.scheduler import CALENDAR_CONFIG_VERSION, NSE_2026_HOLIDAYS
+    return {
+        "read_only": True,
+        "network_calls": 0,
+        "database_exists": path.is_file(),
+        "database_storage_bytes_including_wal_shm": database_bytes,
+        "filesystem_free_bytes": free_bytes,
+        "expected_interval_seconds": expected_interval_seconds,
+        "providers": providers,
+        "exchange_calendar": {
+            "configured_version": CALENDAR_CONFIG_VERSION,
+            "verified_holiday_years": [2026] if NSE_2026_HOLIDAYS else [],
+            "upcoming_year": datetime.now(timezone.utc).year + 1,
+            "upcoming_year_review_required": datetime.now(timezone.utc).year + 1 > 2026,
+            "upcoming_year_status": "future_calendar_unverified" if datetime.now(timezone.utc).year + 1 > 2026 else "current_year_table",
+            "official_source": "https://www.nseindia.com/resources/exchange-communication-holidays",
+            "note": "calendar configuration metadata only; verify the official exchange calendar before scheduling a future-year session",
+        },
+    }
 
 
 def record_provider_cycle(*, provider: str, fetch_id: str, observed_at: datetime,

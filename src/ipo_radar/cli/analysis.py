@@ -10,14 +10,15 @@ import dataclasses
 import math
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any, Callable
-
-import pandas as pd
+from typing import TYPE_CHECKING, Any, Callable
 
 from ipo_radar.cli import fmt
 from ipo_radar.cli.model_rules import NO_MODEL_CAVEAT, NO_MODEL_REASON, own_range
 from ipo_radar.redact import redact_diagnostic
 from ipo_radar.schema import CONTRACT_VERSION, LiveIPO, Prediction
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 HUGE_ISSUE_CR = 5000.0                # crore; issues this large need very deep demand
 OFS_HIGH_PCT = 70.0                   # offer-for-sale share above which most money goes to existing holders
@@ -169,6 +170,7 @@ def _rank(value: float | None, series: pd.Series | None) -> tuple[int | None, in
     """Percentile of `value` among the non-missing past figures: the share at or below it."""
     if value is None or series is None:
         return None, 0
+    import pandas as pd
     vals = pd.to_numeric(series, errors="coerce").dropna()
     if vals.empty:
         return None, 0

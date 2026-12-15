@@ -20,7 +20,7 @@ gui/dist/
 gui/.cache/
 
 # Local Playwright QA scratch (screenshots go to /tmp)
-gui/qa.mjs
+!gui/qa.mjs
 gui/shoot.mjs
 gui/measure.mjs
 gui/mobileqa.mjs

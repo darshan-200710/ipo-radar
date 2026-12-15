@@ -38,11 +38,18 @@ def main() -> None:
     sys.path.insert(0, str(repo / 'src'))
     import pandas as pd
     from ipo_radar.live import merge, snapshots
-    from ipo_radar.schema import LiveIPO, Sourced
+    from ipo_radar.schema import ALL_COLS, LiveIPO, Sourced
     from ipo_radar.cli.workflows import historical_peers
 
     now = datetime.now(timezone.utc)
     today = now.astimezone(ZoneInfo('Asia/Kolkata')).date()
+
+    def history_row(**values):
+        """Return one synthetic row with the full audited-v2 schema and explicit unknowns."""
+        row = {column: None for column in ALL_COLS}
+        row.update(values)
+        return row
+
     targets = [LiveIPO(
         f'DEMO{n}', 'IN_MAIN', f'SYNTHETIC Walkthrough {n}', symbol=f'DEMO{n}',
         status='open', open_date=today - timedelta(days=1), close_date=today + timedelta(days=5),
@@ -51,18 +58,47 @@ def main() -> None:
         sources=['nse'], warnings=['SYNTHETIC WALKTHROUGH ONLY; no live source was queried.'],
     ) for n, size in ((19, 100), (20, 1000))]
     rows = []
+    past_rows = []
     for n, size in ((19, 100), (20, 1000)):
         for i in range(n):
-            rows.append(dict(ipo_id=f'SYNTHETIC-PEER-{n}-{i}', company=f'SYNTHETIC peer {n}/{i}',
-                             market='IN_MAIN', issue_size_m=size,
-                             listing_date=today - timedelta(days=60),
-                             list_open_gain_pct=float(i - 10), sub_total_d1=2.0))
-        rows.append(dict(ipo_id=f'SYNTHETIC-FUTURE-{n}', company='SYNTHETIC future exclusion',
-                         market='IN_MAIN', issue_size_m=size,
-                         listing_date=today + timedelta(days=30),
-                         list_open_gain_pct=999.0, sub_total_d1=2.0))
-    history = pd.DataFrame(rows)
-    history.to_parquet(root / 'data/processed/ipos.audited-v2.parquet', index=False)
+            peer = history_row(
+                ipo_id=f'SYNTHETIC-PEER-{n}-{i}', market='IN_MAIN', country='IN',
+                exchange='NSE', company=f'SYNTHETIC peer {n}/{i}',
+                symbol=f'SYNTHETIC{n}-{i}', sector='SYNTHETIC',
+                open_date=today - timedelta(days=31), close_date=today - timedelta(days=29),
+                listing_date=today - timedelta(days=30), currency='INR',
+                price_low=100.0, price_high=110.0, issue_price=105.0, lot_size=100,
+                issue_size_m=size, sub_total=2.0, sub_total_d1=2.0,
+                list_open_gain_pct=float(i - 10), list_high_gain_pct=float(i - 9),
+                list_low_gain_pct=float(i - 11), list_close_gain_pct=float(i - 10) + 1.0,
+                source='SYNTHETIC', source_url='', n_missing_core=0,
+            )
+            rows.append(peer)
+            past_rows.append(peer)
+        rows.append(history_row(
+            ipo_id=f'SYNTHETIC-FUTURE-{n}', market='IN_MAIN', country='IN', exchange='NSE',
+            company='SYNTHETIC future exclusion', symbol=f'SYNTHETIC-FUTURE-{n}',
+            sector='SYNTHETIC', listing_date=today + timedelta(days=30), currency='INR',
+            price_low=100.0, price_high=110.0, issue_price=105.0, lot_size=100,
+            issue_size_m=size, sub_total=2.0, sub_total_d1=2.0,
+            list_open_gain_pct=999.0, source='SYNTHETIC', source_url='', n_missing_core=0,
+        ))
+    history = pd.DataFrame(rows, columns=list(ALL_COLS))
+    # Future listings stay in the in-memory peer test but are not browsable past IPOs.
+    pd.DataFrame(past_rows, columns=list(ALL_COLS)).to_parquet(
+        root / 'data/processed/ipos.audited-v2.parquet', index=False)
+    index_dates = pd.date_range(end=today - timedelta(days=1), periods=40, freq='B')
+    indices = pd.DataFrame([
+        {'date': stamp.date(), 'symbol': 'NIFTY 50', 'close': 25000.0 + offset}
+        for offset, stamp in enumerate(index_dates)
+    ])
+    indices.to_parquet(root / 'data/processed/indices.parquet', index=False)
+    (root / 'data/processed/COVERAGE.md').write_text(
+        '# Synthetic walkthrough coverage\n\n'
+        'SYNTHETIC WALKTHROUGH ONLY. This coverage note and every row beside it were generated locally; '
+        'no provider, exchange, prospectus or live feed was queried. Missing values are unknown, not zero.\n',
+        encoding='utf-8',
+    )
     for target in targets:
         for offset, total, retail in ((48, 1., .5), (24, 1.5, .75), (2, 2., 1.)):
             stamp = now - timedelta(hours=offset)

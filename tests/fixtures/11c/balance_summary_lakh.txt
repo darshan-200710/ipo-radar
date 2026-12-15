@@ -1,0 +1,9 @@
+                       SYNTHETIC BALANCE LIMITED
+                        Summary Balance Sheet Data
+                                              (₹ in Lakhs)
+
+ Particulars                      March 31, 2025        March 31, 2024
+ Total shareholders' funds               1,500.00             1,000.00
+ Long-term borrowings                      100.00                50.00
+ Short-term borrowings                     200.00                   -
+ TOTAL ASSETS                            3,000.00             2,000.00

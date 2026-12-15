@@ -1,0 +1,11 @@
+                       SYNTHETIC INDUSTRIES LIMITED
+              Restated Statement of Profit and Loss
+                                              (₹ in Lakhs)
+
+ Particulars                    March 31, 2024        March 31, 2023
+ Revenue from operations             1,23,456.78             98,765.40
+ Other income                            1,000.00                900.00
+ Total income                          1,24,456.78             99,665.40
+ Expenses
+ Tax expense                             1,234.50              1,000.00
+ Profit for the year                    (2,345.67)             3,210.98

@@ -112,6 +112,12 @@ export interface Dashboard {
   model: { message: string | null; version: string | null };
   model_status?: ModelAvailability;
   cache?: CacheState;
+  freshness?: {
+    newest_observation_at: string | null;
+    age_seconds: number | null;
+    source_coverage: { available: number; reported: number };
+    note: string;
+  };
   diagnostics?: Record<string, unknown>;
   history_note: string | null;
   ipos: Ipo[];

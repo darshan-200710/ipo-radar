@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,29 @@ from ipo_radar.cli.ui import PlainOption
 from ipo_radar.redact import redact_diagnostic, redact_mapping
 
 observations_app = typer.Typer(help="Private observation-only research collection; no predictions or activation.", no_args_is_help=True)
+
+
+@observations_app.command("diagnostics")
+def diagnostics(db: Path | None = typer.Option(None, "--db"), config_dir: Path | None = typer.Option(None, "--config-dir"),
+                provider: str = typer.Option("all", "--provider"), output: Path | None = typer.Option(None, "--output"),
+                as_json: bool = typer.Option(False, "--json"), plain: PlainOption = False) -> None:
+    """Build read-only cell diagnostics; keep IPO-level evidence in private output."""
+    try:
+        from ipo_radar.live.observation_store import coverage_diagnostics
+        _provider(provider, offline=True)
+        result = coverage_diagnostics(db_path=_db(db, config_dir), provider=None if provider == "all" else provider)
+        target = output or (Path(config_dir or config.CONFIG_DIR) / "experiments" / "task11h" / "coverage-private.json")
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(target.parent, 0o700)
+        with target.open("x", encoding="utf-8") as handle:
+            os.chmod(target, 0o600)
+            json.dump(result, handle, sort_keys=True, indent=2)
+            handle.write("\n")
+        _emit({"read_only": True, "network_calls": 0, "private_evidence_path": str(target),
+               "cycles": result["cycles"], "cell_count": len(result["cells"]),
+               "state_counts": result["state_counts"]}, as_json)
+    except Exception as exc:
+        _error(exc, as_json)
 
 
 def _db(db: Path | None, config_dir: Path | None) -> Path:
@@ -115,6 +139,21 @@ def health(db: Path | None = typer.Option(None, "--db"), config_dir: Path | None
            as_json: bool = typer.Option(False, "--json"), plain: PlainOption = False) -> None:
     """Inspect persisted provider health offline."""
     _read("health", db=db, config_dir=config_dir, as_json=as_json)
+
+
+@observations_app.command("health-report")
+def health_report(db: Path | None = typer.Option(None, "--db"), config_dir: Path | None = typer.Option(None, "--config-dir"),
+                  expected_interval_seconds: int = typer.Option(300, "--expected-interval-seconds", min=1),
+                  as_json: bool = typer.Option(False, "--json"), plain: PlainOption = False) -> None:
+    """Read aggregate collector gaps, latest-cycle completeness, storage and calendar metadata; never collect."""
+    try:
+        from ipo_radar.live.observation_store import operational_health_report
+        result = operational_health_report(db_path=_db(db, config_dir), expected_interval_seconds=expected_interval_seconds)
+        _emit({"collection_mode": "MODE_C_OBSERVATION_ONLY", "mutated": False,
+               "forecasts_generated": 0, "network_calls": 0, "promotion_decision": "none",
+               "operational_health": result}, as_json)
+    except Exception as exc:
+        _error(exc, as_json)
 
 
 @observations_app.command("export")

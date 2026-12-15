@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import Any
 
 import httpx
 
@@ -166,7 +167,7 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def _bench_gui(ipo_bin: Path, env: dict[str, str], query: str, reads: int) -> dict[str, float]:
+def _bench_gui(ipo_bin: Path, env: dict[str, str], query: str, reads: int) -> dict[str, Any]:
     node_bin = shutil.which("node")
     if node_bin is None:
         return {"error": "node not installed"}  # type: ignore[dict-item]
@@ -205,7 +206,14 @@ def _bench_gui(ipo_bin: Path, env: dict[str, str], query: str, reads: int) -> di
                 times_ms.append((time.perf_counter() - t0) * 1000.0)
                 if (i + 1) % 25 == 0:
                     print(f"[gui] {i + 1}/{reads}", file=sys.stderr, flush=True)
-        return _summarize(times_ms)
+            meta = client.get(f"{base_url}/api/meta")
+            assert meta.status_code == 200, meta.text
+            worker = meta.json().get("detail_worker") or {}
+        stats: dict[str, Any] = _summarize(times_ms)
+        stats["worker_rss_bytes_after_reads"] = worker.get("rss_bytes")
+        stats["worker_state_after_reads"] = worker.get("state")
+        stats["worker_pid_after_reads"] = worker.get("pid")
+        return stats
     finally:
         proc.terminate()
         try:
@@ -254,6 +262,7 @@ def main() -> int:
             **os.environ,
             "IPO_RADAR_CONFIG": str(cfg_dir),
             "IPO_RADAR_ROOT": str(REPO_ROOT),
+            "IPO_BIN": str(ipo_bin),
             "NO_COLOR": "1",
             "HTTP_PROXY": "http://127.0.0.1:9",
             "HTTPS_PROXY": "http://127.0.0.1:9",

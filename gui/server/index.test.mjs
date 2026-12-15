@@ -350,3 +350,47 @@ test("GUI bridge matches real Python CLI JSON contracts on shared isolated fixtu
     else process.env.IPO_BIN = savedBinEnv;
   }
 });
+
+test("persistent detail route coalesces requests and retains stale snapshot fallback on worker failure", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ipo-gui-detail-worker-"));
+  const snapFile = path.join(dir, "dashboard.json");
+  writeSnapshot({
+    fetched_at: "2026-12-15T10:00:00.000Z",
+    sources: [],
+    ipos: [{ ipo_id: "acme", company: "Acme Ltd", symbol: "ACME", status: "open", model: {}, warnings: [] }],
+  }, snapFile);
+
+  let resolveDetail;
+  let workerCalls = 0;
+  const detailWorker = {
+    stats: { enabled: true, state: "ready", rss_bytes: 1024 },
+    run: async () => {
+      workerCalls += 1;
+      await new Promise((resolve) => { resolveDetail = resolve; });
+      return { ipo_id: "acme", company: "Acme Ltd", symbol: "ACME", status: "open" };
+    },
+    close() {},
+  };
+  const app = createApp({ detailWorker, snapshotFile: snapFile,
+    runCli: async () => { throw new Error("unexpected CLI call"); } });
+  await withServer(app, async (baseUrl) => {
+    const a = fetch(`${baseUrl}/api/ipos/ACME`).then((r) => r.json());
+    const b = fetch(`${baseUrl}/api/ipos/ACME`).then((r) => r.json());
+    for (let i = 0; i < 20 && workerCalls === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(workerCalls, 1);
+    resolveDetail();
+    const [first, second] = await Promise.all([a, b]);
+    assert.equal(first.symbol, "ACME");
+    assert.deepEqual(second, first);
+
+    detailWorker.run = async () => { throw new Error("synthetic worker crash"); };
+    const stale = await fetch(`${baseUrl}/api/ipos/ACME`).then((r) => r.json());
+    assert.equal(stale.symbol, "ACME");
+    assert.ok(stale.warnings.some((warning) => warning.includes("stale snapshot fallback")));
+    const meta = await fetch(`${baseUrl}/api/meta`).then((r) => r.json());
+    assert.equal(meta.detail_worker.rss_bytes, 1024);
+  });
+  app.locals.detailWorker?.close();
+});

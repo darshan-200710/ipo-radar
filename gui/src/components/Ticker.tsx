@@ -23,9 +23,17 @@ export function Ticker({ dashboard, now }: { dashboard: Dashboard | null; now: n
   const closeCount = nextClose ? closes.filter((value) => value === nextClose).length : 0;
 
   const listingToday = ipos.filter((ipo) => ipo.status === "listing_today").length;
+  const freshness = dashboard?.freshness;
+  const observationAge = freshness?.age_seconds;
+  const observationAgeLabel = observationAge === null || observationAge === undefined
+    ? "Unknown"
+    : observationAge < 60 ? `${Math.max(0, Math.round(observationAge))}s`
+      : observationAge < 3600 ? `${Math.round(observationAge / 60)}m`
+        : `${Math.round(observationAge / 3600)}h`;
+  const sourceCoverage = freshness?.source_coverage;
 
   return (
-    <section className="ticker" aria-label="Market summary">
+    <section className="ticker" aria-label="Market summary" aria-describedby="ticker-coverage-note">
       <div className="tick">
         <span className="tick-label">Open now</span>
         <strong className="tick-value">{String(open.length).padStart(2, "0")}</strong>
@@ -48,6 +56,24 @@ export function Ticker({ dashboard, now }: { dashboard: Dashboard | null; now: n
         </span>
       </div>
 
+      <div className="tick" role="group" aria-label="Source observation freshness">
+        <span className="tick-label">Source observation age</span>
+        <strong className="tick-value">{dashboard ? observationAgeLabel : "Unknown"}</strong>
+        <span className="tick-detail">
+          {freshness?.newest_observation_at
+            ? `Newest ${istTime(freshness.newest_observation_at)}`
+            : "Newest observation time unknown"}
+        </span>
+      </div>
+
+      <div className="tick" role="group" aria-label="Reported source health">
+        <span className="tick-label">Sources healthy</span>
+        <strong className="tick-value">
+          {sourceCoverage ? `${sourceCoverage.available}/${sourceCoverage.reported}` : "Unknown"}
+        </strong>
+        <span className="tick-detail">Reported source health only</span>
+      </div>
+
       <div className="tick">
         <span className="tick-label">{listingToday ? "Listing today" : "Feed age"}</span>
         <strong className="tick-value">
@@ -67,6 +93,9 @@ export function Ticker({ dashboard, now }: { dashboard: Dashboard | null; now: n
             : "No feed"}
         </span>
       </div>
+      <p className="ticker-caption" id="ticker-coverage-note">
+        Source health is not complete IPO or category coverage. Feed/cache age above is separate from observation age.
+      </p>
     </section>
   );
 }

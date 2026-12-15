@@ -6,12 +6,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
 
-import pandas as pd
-
-from ipo_radar.alerts import daemon
-from ipo_radar.alerts.engine import IST
 from ipo_radar.cli import backend, match
 from ipo_radar.cli.analysis import Analysis, build_analysis, newest_reading, predict_all
 from ipo_radar.schema import (
@@ -22,6 +19,12 @@ from ipo_radar.schema import (
     Prediction,
     TimelineContract,
 )
+
+if TYPE_CHECKING:
+    import pandas as pd
+    from ipo_radar.alerts import daemon
+
+IST = ZoneInfo("Asia/Kolkata")
 
 
 STATUS_ORDER = {"open": 0, "upcoming": 1, "allotment": 2, "closed": 2, "listing_today": 3, "listed": 4}
@@ -61,10 +64,12 @@ def load_history_or_note() -> tuple[pd.DataFrame | None, str | None]:
         return None, f"history unreadable ({type(exc).__name__}): rebuild it with `ipo data build`"
 
 
-def build_view(*, refresh: bool, predict: bool = True) -> View:
+def build_view(*, refresh: bool, predict: bool = True, cache_only: bool = False) -> View:
     """Live data, predictions and analyses for every IPO, in one place so every command agrees."""
     now = datetime.now(IST)
-    live = backend.load_live(refresh=refresh)
+    # Preserve the existing one-argument backend call for every public/default
+    # path; only the private GUI worker opts into the cache-only keyword.
+    live = backend.load_live(refresh=refresh, cache_only=True) if cache_only else backend.load_live(refresh=refresh)
     history, history_note = load_history_or_note()
     preds: dict[str, Prediction] = {}
     errors: list[str] = []

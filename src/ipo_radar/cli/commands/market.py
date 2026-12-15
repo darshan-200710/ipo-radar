@@ -5,19 +5,23 @@ from __future__ import annotations
 import json
 from datetime import date, datetime
 from enum import Enum
+from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
 
-import pandas as pd
 import typer
 from rich.text import Text
 
-from ipo_radar.alerts import daemon
-from ipo_radar.alerts.engine import IST
-from ipo_radar.cli import backend, fmt, match, render, service
+from ipo_radar.cli import fmt, match, render, service
 from ipo_radar.cli.analysis import to_jsonable
 from ipo_radar.cli.render import DIM, WARN, HistoryRow
 from ipo_radar.cli.ui import EXIT_ERROR, PlainOption, Ui, fail, not_available, ui_from
 from ipo_radar.redact import redact_diagnostic, redact_mapping
 from ipo_radar.schema import ALL_COLS, CONTRACT_VERSION, ModelStatus
+
+if TYPE_CHECKING:
+    from ipo_radar.alerts import daemon
+
+IST = ZoneInfo("Asia/Kolkata")
 
 
 class Market(str, Enum):
@@ -116,6 +120,7 @@ def _dashboard_json(view: service.View, alerts: service.AlertOutcome | None) -> 
         message=view.model_message,
     )
     parser_failures = sum(int(m.get("parser_failures", 0) or 0) for m in view.live.source_metrics.values())
+    healthy_sources = sum(1 for source in view.live.health if source.state == "ok")
     return {
         "contract_version": CONTRACT_VERSION,
         "schema_version": CONTRACT_VERSION,
@@ -124,6 +129,12 @@ def _dashboard_json(view: service.View, alerts: service.AlertOutcome | None) -> 
         "model": {"message": view.model_message, "version": view.model_version},
         "model_status": m_status,
         "cache": view.cache_status,
+        "freshness": {
+            "newest_observation_at": view.data_as_of,
+            "age_seconds": max(0, int((view.now - view.data_as_of).total_seconds())) if view.data_as_of else None,
+            "source_coverage": {"available": healthy_sources, "reported": len(view.live.health)},
+            "note": "Coverage counts reported source health only; it does not imply complete IPO or field coverage.",
+        },
         "history_note": view.history_note,
         "diagnostics": {
             "quarantined_aliases": view.quarantined_aliases,
@@ -184,10 +195,12 @@ def show(
     plain: PlainOption = False,
     query: str = typer.Argument(..., help="Company name or exchange symbol, e.g. 'tonbo' or 'TONBOIMP'."),
     as_json: bool = typer.Option(False, "--json", help="Print the analysis as JSON."),
+    cache_only: bool = typer.Option(False, "--cache-only", hidden=True,
+                                    help="Use only the local cache; do not fetch or write observation data."),
 ) -> None:
     """The detailed analysis of one IPO."""
     ui = ui_from(ctx, plain)
-    view = service.build_view(refresh=False)
+    view = service.build_view(refresh=False, cache_only=cache_only)
     if view.live.error and not view.live.ipos:
         _no_live_data(ui, view, as_json)
     res = match.resolve(query, view.live.ipos)
@@ -237,11 +250,13 @@ def timeline(
 def _as_date(value: object) -> date | None:
     if not fmt.known(value):
         return None
+    import pandas as pd
     return pd.Timestamp(value).date()  # type: ignore[arg-type]
 
 
 def _select(df: pd.DataFrame, market: Market | None, since: date | None, sort: SortKey,
             search: str | None, limit: int) -> pd.DataFrame:
+    import pandas as pd
     out = df.copy()
     out["_opened"] = pd.to_datetime(out["open_date"], errors="coerce")
     if market is not None:
@@ -292,6 +307,7 @@ def history(
 ) -> None:
     """Browse the past-IPO table (data/processed/ipos.parquet)."""
     ui = ui_from(ctx, plain)
+    from ipo_radar.cli import backend
     try:
         df = backend.load_history()
     except backend.HistoryMissing:

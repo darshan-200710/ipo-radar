@@ -6,6 +6,7 @@ import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
+import { PersistentDetailWorker } from "./detail-worker.mjs";
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -167,10 +168,31 @@ function matchIssueInSnapshot(snapshot, query) {
   return partial.length === 1 ? partial[0] : null;
 }
 
-export function createApp({ runCli = runIpo, snapshotFile = SNAPSHOT_FILE } = {}) {
+export function createApp({ runCli = runIpo, runDetail, detailWorker, snapshotFile = SNAPSHOT_FILE } = {}) {
   const app = express();
   app.disable("x-powered-by");
   const inFlight = new Map();
+  const worker = detailWorker === false ? null : detailWorker || (runCli === runIpo && !runDetail
+    ? new PersistentDetailWorker({
+      command: IPO_BIN,
+      args: ["__detail_worker"],
+      cwd: REPO_ROOT,
+      env: { ...process.env, IPO_RADAR_ROOT: REPO_ROOT, NO_COLOR: "1" },
+    })
+    : null);
+  let workerUnsupported = false;
+  const runDetailRequest = runDetail || (async (query) => {
+    if (worker && !workerUnsupported) {
+      try {
+        return await worker.run(query);
+      } catch (error) {
+        if (error?.code !== "DETAIL_WORKER_UNSUPPORTED") throw error;
+        workerUnsupported = true;
+      }
+    }
+    return runCli(["show", query, "--json"]);
+  });
+  app.locals.detailWorker = worker;
 
   function coalesce(key, fn) {
     const existing = inFlight.get(key);
@@ -248,6 +270,7 @@ export function createApp({ runCli = runIpo, snapshotFile = SNAPSHOT_FILE } = {}
       config: scrubText(process.env.IPO_RADAR_CONFIG || "~/.config/ipo-radar"),
       cache_version: CACHE_VERSION,
       contract_version: CONTRACT_VERSION,
+      detail_worker: worker?.stats || { enabled: false, state: "disabled", rss_bytes: null },
     });
   });
 
@@ -270,7 +293,7 @@ export function createApp({ runCli = runIpo, snapshotFile = SNAPSHOT_FILE } = {}
   app.get("/api/ipos/:id", async (req, res, next) => {
     const query = String(req.params.id || "").trim();
     try {
-      const data = scrubLegacyGmp(await coalesce(`show:${query}`, () => runCli(["show", query, "--json"])));
+      const data = scrubLegacyGmp(await coalesce(`show:${query}`, () => runDetailRequest(query)));
       res.json({ contract_version: CONTRACT_VERSION, schema_version: CACHE_VERSION, ...data });
     } catch (error) {
       if (!error?.statusCode || error.statusCode >= 500) {
@@ -378,12 +401,18 @@ export function createApp({ runCli = runIpo, snapshotFile = SNAPSHOT_FILE } = {}
 const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isEntrypoint) {
   const app = createApp();
-  app.listen(PORT, "127.0.0.1", () => {
+  const server = app.listen(PORT, "127.0.0.1", () => {
     console.log(`ipo-radar api  http://127.0.0.1:${PORT}`);
     console.log(`repo          ${REPO_ROOT}`);
     console.log(`cli           ${IPO_BIN}`);
     if (!fs.existsSync(distPathForLog())) console.log("web           dev mode (vite on :5173)");
   });
+  const shutdown = () => {
+    app.locals.detailWorker?.close();
+    server.close();
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
 }
 
 function distPathForLog() {

@@ -13,7 +13,7 @@ IPO Radar tracks Indian IPOs and compares demand with earlier listings. Run the 
 
 ## Status
 
-The [release candidates](https://github.com/darshan-200710/ipo-radar/releases) include a Python wheel and a curated Python source archive. The development checkout also includes the GUI, tests and historical artifacts. For a first installation, download the wheel and use a fresh environment.
+The [release candidates](https://github.com/darshan-200710/ipo-radar/releases) include a Python wheel and a curated Python source archive. The development checkout also includes the GUI, tests and historical artifacts. For a first installation, download the wheel and use a fresh environment. The public Git checkout and tag are not the reviewed distribution: they retain historical model weights, fixtures and logs. Use the wheel or the curated source export.
 
 ## Not investment advice
 
@@ -29,7 +29,18 @@ python -m venv .venv
 .venv/bin/ipo research demo --json
 ```
 
-For development, clone this repository and install with `.venv/bin/python -m pip install -e ".[dev]"`. See [Contributing](CONTRIBUTING.md) and the [roadmap](docs/POST_RC_ROADMAP.md).
+For development, start from a clean checkout and install into a new virtual environment:
+
+```bash
+git clone https://github.com/darshan-200710/ipo-radar.git
+cd ipo-radar
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -e '.[dev]'
+.venv/bin/ipo research demo --json
+.venv/bin/python -m pytest -q
+```
+
+The public checkout contains historical development artifacts and is not the reviewed distribution; for ordinary use prefer the wheel/curated export described above. The contributor-only demo is synthetic and offline, and forecasts remain disabled. See [Contributing](CONTRIBUTING.md) and the [architecture/data-flow note](docs/ARCHITECTURE.md) before changing collector, dataset, or GUI behavior.
 
 The `dev` extra adds pytest, optuna and huggingface_hub, used by the tests, the model search and the HuggingFace data download. It also lists shap, which the code does not import.
 
@@ -111,7 +122,7 @@ The repository preserves earlier release artifacts under `models/` and fixtures 
 
 ## Archived model research
 
-The model estimates the listing-day open gain (the figures below summarize the **historical 0.1.0 benchmark** recorded before GMP retirement). It is trained on the history table, with one model per segment: IN_MAIN (India mainboard), IN_SME (India SME) and GLOBAL (US, HK and OTHER). Active v2 training and inference exclude GMP and the `pre_listing` stage; fresh GMP-free evaluation is pending Tasks 04–07.
+The model estimates the listing-day open gain (the figures below summarize the **historical 0.1.0 benchmark** recorded before GMP retirement). It is trained on the history table, with one model per segment: IN_MAIN (India mainboard), IN_SME (India SME) and GLOBAL (US, HK and OTHER). Active v2 training and inference exclude GMP and the `pre_listing` stage; fresh GMP-free evaluation was completed in Task 09B without establishing an incremental benefit.
 
 Historical walk-forward evaluation (pre-Task-03 0.1.0 snapshot, including legacy GMP in `pre_listing`): every listing block is predicted by a model trained only on IPOs listed before it. The archived numbers below come from `docs/MODEL_REPORT.md`, which is preserved unmodified for audit.
 
@@ -143,7 +154,7 @@ What this historical 0.1.0 evaluation showed:
 - **2025-2026 is no longer a holdout.** It has been used for serving caveats and reviewed repeatedly. No clean holdout remains until new IPOs are tracked prospectively.
 - **In-sample numbers are not evidence.** A bundle trained on all IPOs says nothing about out-of-sample accuracy.
 
-Active v2 settings (pending retraining in Task 07): five seeds, default LightGBM parameters, conformal interval widening, monotone constraints on log-subscription features in the classifier, and no GMP features or constraints.
+Active v2 settings were evaluated in Task 09B; no configuration qualified for release and forecast routes remain disabled. The recorded settings were five seeds, default LightGBM parameters, conformal interval widening, monotone constraints on log-subscription features in the classifier, and no GMP features or constraints.
 
 Descriptive statistics from the archived 0.1.0 table are preserved unmodified in `docs/RESEARCH.md`.
 
@@ -165,7 +176,7 @@ Descriptive statistics from the archived 0.1.0 table are preserved unmodified in
 
 ## Security note
 
-Model bundles (`models/*.joblib`) are Python pickles. Loading a pickle can run code, so load only bundles you made or trust. `ipo train --where kaggle` downloads a bundle and checks it before replacing the local one, but it still loads a pickle; do not point it at a bundle from anywhere else.
+Model bundles (`models/*.joblib`) in the development checkout are Python pickles. Loading a pickle can run code, so load only bundles you made or trust. `ipo train --where kaggle` downloads a bundle and checks it before replacing the local one, but it still loads a pickle; do not point it at a bundle from anywhere else. The reviewed wheel contains no weights.
 
 ## Licence
 

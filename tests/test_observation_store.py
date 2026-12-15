@@ -33,6 +33,26 @@ def test_missing_reads_never_initialize(tmp_path):
     assert not db.parent.exists()
 
 
+def test_operational_health_report_is_read_only_and_separates_potential_gaps(tmp_path):
+    db = tmp_path / "observations.sqlite"
+    write(db, "cycle-1", observed=NOW, coverage_details={"accepted_rows": 1})
+    write(db, "cycle-2", observed=NOW + timedelta(minutes=16),
+          coverage_details={"accepted_rows": 1, "missing_categories": [
+              {"ipo_id": "IN_MAIN:TEST", "category": "sub_qib", "missing_reason": "missing_value"}]})
+    before = hashlib.sha256(db.read_bytes()).hexdigest()
+    report = store.operational_health_report(db_path=db)
+    after = hashlib.sha256(db.read_bytes()).hexdigest()
+    provider = report["providers"]["nse"]
+    assert before == after
+    assert report["read_only"] and report["network_calls"] == 0
+    assert provider["long_same_session_gaps_over_1_5x_expected"] == 1
+    assert provider["potential_missed_poll_intervals"] == 2
+    assert provider["latest_cycle_expected_cells"] == 2
+    assert provider["latest_cycle_observed_cells"] == 1
+    assert provider["latest_cycle_completeness"] == 0.5
+    assert report["exchange_calendar"]["upcoming_year_review_required"] is True
+
+
 def test_atomic_dedupe_revision_late_arrival_and_pit(tmp_path):
     db = tmp_path / "observations.sqlite"
     result = write(db)

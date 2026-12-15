@@ -25,8 +25,6 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-import pandas as pd
-
 from ipo_radar import config
 from ipo_radar.live._util import issue_day_index
 from ipo_radar.schema import LiveIPO
@@ -737,6 +735,7 @@ def export_parquet(
 
     Refuses with `FileExistsError` if the target snapshot or manifest path already exists.
     """
+    import pandas as pd
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     exported_dt = datetime.now(timezone.utc)

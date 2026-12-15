@@ -38,6 +38,16 @@ Before opening a PR:
 
 If you changed GUI source, also run `(cd gui && npm run build)`. Report commands and results, including unavailable platform checks. Do not claim a Windows result without a Windows run. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/LICENSING_MATRIX.md](docs/LICENSING_MATRIX.md), and [docs/BEGINNER_ISSUES.md](docs/BEGINNER_ISSUES.md).
 
+## First contribution walkthrough
+
+1. Check the issue tracker for an existing owner and choose a task from [beginner issues](docs/BEGINNER_ISSUES.md).
+2. Use a clean clone and a new virtual environment; install the `dev` extra as above. Copy no user config, cache, database, model, logs, or private experiment files into the checkout.
+3. Reproduce the issue with a synthetic fixture or temporary directory. Add a regression test before changing behavior; keep provider access mocked and offline.
+4. Run the focused test, then the full suite for broad changes. GUI work additionally needs the GUI build and relevant browser assertions. Do not claim human usability testing from automated QA.
+5. Read [architecture and data flow](docs/ARCHITECTURE.md), check [security reporting](SECURITY.md), and complete the pull-request checklist. Never publish private data or claim a forecast is qualified.
+
+For the optional GUI, install Node.js 22.12+, run `npm ci` in `gui/`, then `npm run build`. Browser QA uses synthetic local data; screenshots must be sanitized. It is separate from recruiting and testing with five genuine volunteers.
+
 ## Full checkout versus Python export
 
 Contributor commands above target the full development checkout, which includes tests and optional GUI source. The clean Python export/wheel intentionally omits tests and GUI files; it includes an installed synthetic offline demo (`ipo research demo --json`) but does not provide the full-repository test suite. The GUI requires Node only when building or running its source.

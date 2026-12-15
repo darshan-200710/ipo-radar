@@ -1,5 +1,7 @@
 # IPO Radar after 0.2.0 RC1
 
+See the [detailed post-RC2 task plan](FUTURE_TASK_PLAN.md) for current status, dependencies and acceptance criteria. This earlier RC1 plan is retained for context.
+
 The next milestone is a stable local analytics release. Forecasting follows a separate evidence review. This plan starts from commit `6abb1ea` and describes proposed work.
 
 ## 10A — Repair packaging and CI first

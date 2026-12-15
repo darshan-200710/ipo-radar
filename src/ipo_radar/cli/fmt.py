@@ -8,14 +8,18 @@ from __future__ import annotations
 import math
 from datetime import date, datetime
 
-import pandas as pd
-
 DASH = "—"
 
 
 def known(value: object) -> bool:
     """False for None, NaN and pandas' missing markers. Every other value is a real reading."""
-    if value is None or value is pd.NA or value is pd.NaT:
+    if value is None:
+        return False
+    # Avoid importing pandas for ordinary live detail formatting. Its missing
+    # sentinels have stable public type names; check their module as well so an
+    # unrelated user value named NAType/NaTType is not treated as missing.
+    value_type = type(value)
+    if value_type.__module__.startswith("pandas") and value_type.__name__ in {"NAType", "NaTType"}:
         return False
     return not (isinstance(value, float) and math.isnan(value))
 

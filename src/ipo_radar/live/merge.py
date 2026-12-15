@@ -563,21 +563,38 @@ def fetch_state(
         if nse_err is None and cg_err is None:
             _write_cache(merged, fetched_at=now, quarantined_aliases=quarantined, source_metrics=metrics)
 
-        return LiveState(
-            ipos=merged,
-            cache_status=CacheStatus(
-                state="partial" if failures else "live",
-                mode="refresh",
-                stale=bool(failures),
-                age_seconds=0.0,
-                fetched_at=now.isoformat(),
-                stale_reason=partial_err,
-                cache_schema_version=CACHE_SCHEMA_VERSION,
-            ),
-            last_error=partial_err,
-            quarantined_aliases=quarantined,
-            source_metrics=metrics,
-        )
+    return LiveState(
+        ipos=merged,
+        cache_status=CacheStatus(
+            state="partial" if failures else "live",
+            mode="refresh",
+            stale=bool(failures),
+            age_seconds=0.0,
+            fetched_at=now.isoformat(),
+            stale_reason=partial_err,
+            cache_schema_version=CACHE_SCHEMA_VERSION,
+        ),
+        last_error=partial_err,
+        quarantined_aliases=quarantined,
+        source_metrics=metrics,
+    )
+
+
+def read_cached_state(*, ttl_seconds: int = 300) -> LiveState:
+    """Read the local merged cache without provider calls or writes, preserving stale state explicitly."""
+    cached = _read_cache_record()
+    if cached is None:
+        raise SourceError("no local live cache is available in cache-only mode")
+    now = datetime.now().astimezone()
+    stale = not _is_fresh(cached, now=now, ttl_seconds=ttl_seconds)
+    reason = "cache-only read; provider refresh was not attempted" if stale else None
+    return _cache_state_from_record(
+        cached,
+        now=now,
+        stale=stale,
+        mode="stale_fallback" if stale else "cache",
+        stale_reason=reason,
+    )
 
 
 def fetch_all(

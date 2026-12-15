@@ -37,4 +37,5 @@ body:
     id: logs
     attributes:
       label: Redacted error output
+      description: Do not paste personal paths, logs, credentials, provider payloads, private IPO identities, or database content.
       render: text

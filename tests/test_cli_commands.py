@@ -160,6 +160,8 @@ def test_fetch_json_parses_and_keeps_missing_as_null(env):
     env.model_error = None
     r = run(["fetch", "--json"])
     data = json.loads(r.output)
+    assert data["freshness"]["source_coverage"] == {"available": 2, "reported": 2}
+    assert "does not imply complete" in data["freshness"]["note"]
     assert data["schema_version"] == 2
     assert data["model"] == {"message": None, "version": "test-1"}
     zetwerk = next(i for i in data["ipos"] if i["company"].startswith("Zetwerk"))

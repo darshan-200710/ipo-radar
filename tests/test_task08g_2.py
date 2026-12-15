@@ -523,6 +523,9 @@ def test_cli_providers_capabilities_readonly_zero_network_and_preserves_storage(
 
     monkeypatch.setattr(httpx, "get", _forbid_network)
     monkeypatch.setattr(httpx.Client, "request", _forbid_network)
+    # Pin the capability report clock so the 24-hour verification fixture does not
+    # expire as wall-clock time advances past its recorded window.
+    monkeypatch.setattr(PR, "_now_utc", lambda now_utc=None: NOW_UTC)
 
     cfg = tmp_path / "priv"
     lc = cfg / "live-cache"

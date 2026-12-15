@@ -23,7 +23,7 @@ def invoke(*args):
     return json.loads(result.output)
 
 
-@pytest.mark.parametrize("command", ["status", "health", "coverage", "verify", "history", "scheduler-status", "stop"])
+@pytest.mark.parametrize("command", ["status", "health", "health-report", "coverage", "verify", "history", "scheduler-status", "stop"])
 def test_missing_store_reads_and_idle_stop_create_nothing(tmp_path, monkeypatch, command):
     from ipo_radar.live import observations
     def forbidden(*args, **kwargs):
@@ -39,6 +39,11 @@ def test_missing_store_reads_and_idle_stop_create_nothing(tmp_path, monkeypatch,
     assert payload["forecasts_generated"] == 0
     assert payload["promotion_decision"] == "none"
     assert not config_dir.exists()
+    if command == "health-report":
+        report = payload["operational_health"]
+        assert report["database_exists"] is False
+        assert report["providers"] == {}
+        assert report["network_calls"] == 0 and report["read_only"]
 
 
 @pytest.mark.parametrize("command", ["collect", "run-once", "run"])
@@ -176,6 +181,93 @@ def test_export_validation_and_filtered_parquet(tmp_path):
                                  "--format", "csv", "--json"])
     assert result.exit_code == 1
     assert not invalid.exists()
+
+
+def test_diagnostics_classifies_missing_cells_read_only(tmp_path):
+    from ipo_radar.live import observation_store as store
+    db = tmp_path / "store.sqlite"
+    store.record_provider_cycle(provider="nse", fetch_id="fixture", observed_at=MONDAY,
+        rows=[{"ipo_id":"private-id", "category":"sub_total", "value":1.0,
+               "source_time":MONDAY, "semantic_scope":"nse_single_exchange"}],
+        coverage_details={"missing_categories":[
+            {"ipo_id":"private-id", "category":"sub_qib", "missing_reason":"missing_value"},
+            {"ipo_id":"private-id", "category":"sub_nii", "missing_reason":"missing_source_timestamp"}]},
+        semantic_scope="nse_single_exchange", db_path=db)
+    before = db.read_bytes()
+    original_open = store._open_ro
+    opened = []
+    original_records = store._records
+    def track_open(path):
+        conn = original_open(path)
+        opened.append(conn)
+        return conn
+    def track_records(conn, table, **kwargs):
+        assert conn.in_transaction
+        return original_records(conn, table, **kwargs)
+    store._open_ro = track_open
+    store._records = track_records
+    try:
+        result = invoke("diagnostics", "--db", db, "--output", tmp_path / "private" / "evidence.json", "--json")
+    finally:
+        store._open_ro = original_open
+        store._records = original_records
+    assert len(opened) == 1
+    assert result["state_counts"]["observed"] == 1
+    assert result["state_counts"]["missing_value"] == 1
+    assert result["state_counts"]["missing_source_timestamp"] == 1
+    assert db.read_bytes() == before
+    private = json.loads((tmp_path / "private" / "evidence.json").read_text())
+    assert all(cell["ipo_id"] == "private-id" for cell in private["cells"])
+    assert (tmp_path / "private").stat().st_mode & 0o777 == 0o700
+    assert (tmp_path / "private" / "evidence.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_diagnostics_is_per_cycle_and_separates_shareholder_unknown(tmp_path):
+    from ipo_radar.live import observation_store as store
+    db = tmp_path / "cycles.sqlite"
+    scope = "nse_single_exchange"
+    for fetch, timestamp, rows, missing in (
+        ("first", MONDAY, [{"ipo_id":"issue", "category":"sub_qib", "value":2,
+                            "source_time":MONDAY, "semantic_scope":scope}],
+         [{"ipo_id":"issue", "category":"sub_shareholder", "missing_reason":"missing_value"}]),
+        ("second", MONDAY.replace(minute=35), [], [
+            {"ipo_id":"issue", "category":"sub_qib", "missing_reason":"missing_value"},
+            {"ipo_id":"issue", "category":"sub_shareholder", "missing_reason":"inapplicable"}]),
+    ):
+        store.record_provider_cycle(provider="nse", fetch_id=fetch, observed_at=timestamp,
+            rows=rows, coverage_details={"missing_categories":missing}, semantic_scope=scope, db_path=db)
+    result = store.coverage_diagnostics(db_path=db, provider="nse")
+    qib = [c for c in result["cells"] if c["category"] == "sub_qib"]
+    assert [(c["fetch_id"], c["state"]) for c in qib] == [("first", "observed"), ("second", "missing_value")]
+    shareholder = [c for c in result["cells"] if c["category"] == "sub_shareholder"]
+    assert [(c["fetch_id"], c["state"]) for c in shareholder] == [
+        ("first", "not_reported_or_unknown_applicability"), ("second", "inapplicable")]
+    aggregate = next(a for a in result["session_aggregates"] if a["category"] == "sub_qib")
+    assert (aggregate["cycle_count"], aggregate["observed_cycles"], aggregate["confirmed_missing_cycles"]) == (2, 1, 1)
+    assert aggregate["unknown_or_unlinked_cycles"] == 0
+
+
+def test_diagnostics_deduplicated_reading_is_unknown_not_missing(tmp_path):
+    from ipo_radar.live import observation_store as store
+    db = tmp_path / "dedup.sqlite"
+    source_time = MONDAY
+    row = {"ipo_id":"issue", "category":"sub_qib", "value":2,
+           "source_time":source_time, "semantic_scope":"nse_single_exchange"}
+    store.record_provider_cycle(provider="nse", fetch_id="first", observed_at=MONDAY,
+        rows=[row], coverage_details={"missing_categories":[
+            {"ipo_id":"issue", "category":"sub_total", "missing_reason":"missing_value"}]},
+        semantic_scope="nse_single_exchange", db_path=db)
+    repeated = store.record_provider_cycle(provider="nse", fetch_id="repeat", observed_at=MONDAY.replace(minute=35),
+        rows=[row], coverage_details={"missing_categories":[
+            {"ipo_id":"issue", "category":"sub_total", "missing_reason":"missing_value"}], "accepted_rows":1},
+        semantic_scope="nse_single_exchange", db_path=db)
+    assert repeated["coverage"]["duplicate_rows"] == 1
+    result = store.coverage_diagnostics(db_path=db, provider="nse")
+    qib = [c for c in result["cells"] if c["category"] == "sub_qib"]
+    assert [(c["fetch_id"], c["state"]) for c in qib] == [("first", "observed"), ("repeat", "not_in_cycle_ledger")]
+    aggregate = next(a for a in result["session_aggregates"] if a["category"] == "sub_qib")
+    assert aggregate["confirmed_missing_cycles"] == 0
+    assert aggregate["unknown_or_unlinked_cycles"] == 1
 
 
 def test_scheduler_retains_bounded_recent_results_and_unknown_network_counts(tmp_path):

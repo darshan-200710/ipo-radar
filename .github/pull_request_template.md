@@ -4,6 +4,8 @@
 
 - [ ] Focused checks and/or `.venv/bin/python -m pytest -q` (commands and outcomes below)
 - [ ] `(cd gui && npm run build)` if GUI source changed
+- [ ] Browser QA assertions run for visible GUI changes (automated checks are not volunteer usability evidence)
+- [ ] Collector/store changes do not start, stop, restart, or mutate the operator's collector/store
 - [ ] `git diff --check`
 
 ## Data, sources, and safety

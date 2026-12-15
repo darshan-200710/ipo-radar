@@ -90,6 +90,14 @@ class MarketCalendar:
             return True
         return not self.is_weekend(day)
 
+    def year_verification_status(self, year: int) -> str:
+        """The shipped NSE CM holiday table is verified for 2026 only."""
+        if year == 2026 and self.version == CALENDAR_CONFIG_VERSION:
+            return "official_calendar_verified"
+        if year > 2026:
+            return "future_calendar_unverified"
+        return "calendar_year_not_in_verified_table"
+
     def metadata(self) -> dict[str, Any]:
         return {
             "timezone": self.timezone_name,
@@ -165,6 +173,7 @@ class ScheduledStageWindow:
     provenance: str
     window_state: str
     skip_reason: str | None = None
+    calendar_year_verification_status: str = "calendar_year_not_in_verified_table"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -183,6 +192,7 @@ class ScheduledStageWindow:
             "provenance": self.provenance,
             "window_state": self.window_state,
             "skip_reason": self.skip_reason,
+            "calendar_year_verification_status": self.calendar_year_verification_status,
         }
 
 
@@ -311,6 +321,10 @@ def resolve_ipo_schedule(
                 provenance=pt.provenance,
                 window_state=cancelled_or_withdrawn,
                 skip_reason=f"issue_{cancelled_or_withdrawn}",
+                calendar_year_verification_status=(
+                    calendar.year_verification_status(pt.session_date_ist.year)
+                    if pt.session_date_ist else "calendar_date_unavailable"
+                ),
             )
         return IPOScheduleResolution(
             canonical_ipo_id=canon_id,
@@ -415,6 +429,10 @@ def resolve_ipo_schedule(
             provenance=pt.provenance,
             window_state=w_state,
             skip_reason=s_reason,
+            calendar_year_verification_status=(
+                calendar.year_verification_status(pt.session_date_ist.year)
+                if pt.session_date_ist else "calendar_date_unavailable"
+            ),
         )
 
     # Determine session_state & issue_state
@@ -487,6 +505,8 @@ def evaluate_market_day_context(now_utc: datetime, calendar: MarketCalendar) -> 
         "is_holiday": calendar.is_holiday(day_ist),
         "is_special_trading_day": calendar.is_special_trading_day(day_ist),
         "is_trading_day": calendar.is_trading_day(day_ist),
+        "calendar_year_verification_status": calendar.year_verification_status(day_ist.year),
+        "calendar_year_review_required": calendar.year_verification_status(day_ist.year) != "official_calendar_verified",
         **calendar.metadata(),
     }
 
